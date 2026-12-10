@@ -35,8 +35,8 @@ module MonitoringService
     return unless setting(DEAD_WORKER_SWEEP_SETTING) == 'true'
 
     connection = Delayed::Job.connection
-    unless direct_database_connections?(connection)
-      Rails.logger.warn "[JOB QUEUE] Dead-worker check skipped: the database doesn't see this host's own IP, so locks can't be matched to connected hosts"
+    if (reason = dead_worker_check_skip_reason(connection))
+      Rails.logger.warn "[JOB QUEUE] Dead-worker check skipped: #{reason}"
       return
     end
 
@@ -83,10 +83,17 @@ module MonitoringService
     hostname[WORKER_HOST_IP, 1]&.tr('-', '.')
   end
 
-  # Through a connection proxy every client_addr is the proxy's, and every lock would look dead.
-  def self.direct_database_connections?(connection)
+  # When live workers' connections can't be told apart by host, every lock would look dead.
+  def self.dead_worker_check_skip_reason(connection)
     own_ip = worker_ip(Socket.gethostname)
-    own_ip.present? && own_ip == connection.select_value("SELECT host(inet_client_addr())")
+    # Through a connection proxy every client_addr is the proxy's.
+    unless own_ip.present? && own_ip == connection.select_value("SELECT host(inet_client_addr())")
+      return "the database doesn't see this host's own IP, so locks can't be matched to connected hosts"
+    end
+    # Without it, other roles' sessions show a NULL client_addr.
+    unless connection.select_value("SELECT pg_has_role('pg_read_all_stats', 'MEMBER')::text") == 'true'
+      "this database role can't see other roles' client addresses (it needs pg_read_all_stats)"
+    end
   end
 
   # Setting.get caches per process until restart.

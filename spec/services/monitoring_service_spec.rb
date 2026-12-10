@@ -12,12 +12,14 @@ describe MonitoringService do
     let(:live_ip) { '10.0.0.2' }
     let(:dead_ip) { '10.0.0.3' }
     let(:client_ip_seen_by_database) { own_ip }
+    let(:reads_all_stats) { 'true' }
 
     before do
       Setting.set('reschedule_jobs_from_dead_workers', 'true')
       allow(Socket).to receive(:gethostname).and_return("ip-#{own_ip.tr('.', '-')}.us-west-2.compute.internal")
       allow(connection).to receive(:select_value).and_call_original
       allow(connection).to receive(:select_value).with(/inet_client_addr/).and_return(client_ip_seen_by_database)
+      allow(connection).to receive(:select_value).with(/pg_read_all_stats/).and_return(reads_all_stats)
       allow(connection).to receive(:select_values).and_call_original
       allow(connection).to receive(:select_values).with(/pg_stat_activity/).and_return([own_ip, live_ip])
       allow(described_class).to receive(:release_job_from_dead_worker).and_return(:rerun)
@@ -92,6 +94,20 @@ describe MonitoringService do
 
         expect(described_class).not_to have_received(:release_job_from_dead_worker)
         expect(Rails.logger).to have_received(:warn).with(/Dead-worker check skipped/).twice
+      end
+    end
+
+    context "when the database role can't see other roles' client addresses" do
+      let(:reads_all_stats) { 'false' }
+
+      it 'releases nothing and logs why, because live workers under another role would look dead' do
+        locked_job(dead_ip)
+        allow(Rails.logger).to receive(:warn)
+
+        sweep_twice
+
+        expect(described_class).not_to have_received(:release_job_from_dead_worker)
+        expect(Rails.logger).to have_received(:warn).with(/needs pg_read_all_stats/).twice
       end
     end
   end
