@@ -1,9 +1,9 @@
 require 'concurrent/scheduled_task'
+require 'socket'
 
 Delayed::Worker.class_eval do
   @@mutex = Mutex.new
   @@active_jobs = 0
-  @@task_protection_state = false
   @@deactivation_pending = false
   @@deactivation_task = nil
 
@@ -26,17 +26,15 @@ Delayed::Worker.class_eval do
 
   def set_task_protection(state)
     return unless ENV['ECS_AGENT_URI']
-    cancel_deactivation_task if state
-    return unless state != @@task_protection_state
     begin
       if state
+        cancel_deactivation_task
+        # Sent on every first job, even if this process enabled it before: another worker process
+        # in the task may have turned it off since.
         send_task_protection_to_ecs(true)
-        @@task_protection_state = true
       else
         debounced_task_protection_deactivation
       end
-
-
     rescue StandardError => e
       raise "An error occurred: #{e.message}"
     end
@@ -47,13 +45,25 @@ Delayed::Worker.class_eval do
     @@deactivation_pending = true
     @@deactivation_task = Concurrent::ScheduledTask.execute(5) do
       @@mutex.synchronize do
-        if @@active_jobs == 0
-          send_task_protection_to_ecs(false)
-          @@task_protection_state = false
+        begin
+          deactivate_task_protection_unless_jobs_running
+        ensure
+          @@deactivation_pending = false
         end
-        @@deactivation_pending = false
       end
     end
+  end
+
+  # ECS protects the whole task, but each worker process only counts its own jobs, so check
+  # every worker in the task: their names are "hostname:pid" and they share the hostname.
+  # shortcut: a worker that locks a job between this check and the PUT runs unprotected until
+  # its next job; closing that needs one protection owner per task (the pool).
+  def deactivate_task_protection_unless_jobs_running
+    return unless @@active_jobs == 0
+    running = ActiveRecord::Base.connection_pool.with_connection do
+      Delayed::Job.where('locked_by LIKE ?', "#{Socket.gethostname}:%").exists?
+    end
+    send_task_protection_to_ecs(false) unless running
   end
 
   def cancel_deactivation_task
