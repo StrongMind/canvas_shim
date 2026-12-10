@@ -1,3 +1,4 @@
+require 'json'
 require 'socket'
 
 module MonitoringService
@@ -5,7 +6,10 @@ module MonitoringService
   WORKER_HOST_IP = /\Aip-(\d+-\d+-\d+-\d+)\./
   # Off until set to 'true'. Read from the database on every run, so it takes effect without a restart.
   DEAD_WORKER_SWEEP_SETTING = 'reschedule_jobs_from_dead_workers'.freeze
+  # When each worker host was first seen without a database connection, kept between runs.
   DEAD_WORKER_SUSPECTS_SETTING = 'dead_worker_suspect_ips'.freeze
+  # Older than this, the stored list is ignored: it's from before the sweep was off or skipping.
+  DEAD_WORKER_SUSPECTS_MAX_AGE = 15.minutes
   # A job whose worker died never got to finish its attempt, so it runs again even if it allows
   # only one (progress, migration and periodic jobs do). This many runs that all lose their
   # worker means the job is what kills the worker.
@@ -13,7 +17,16 @@ module MonitoringService
   DEAD_WORKER_SWEEP_LOCK = 'dead-worker-sweep'.freeze
 
   def self.alert_long_running_jobs
-    jobs = Delayed::Job.where('locked_at <= ?', 12.hours.ago)
+    # Also run here, on this job's own strand, so a dead-worker sweep stuck behind a dead
+    # worker's lock on its strand still gets released within the hour.
+    begin
+      reschedule_jobs_from_dead_workers
+    rescue StandardError => e
+      Rails.logger.error "[JOB QUEUE] Dead-worker check failed: #{e.class}: #{e.message}"
+    end
+
+    # Held jobs are locked on purpose.
+    jobs = Delayed::Job.where('locked_at <= ?', 12.hours.ago).where.not(locked_by: 'on hold')
     if jobs.any?
       Rails.logger.warn "[JOB QUEUE] #{jobs.count} delayed #{"job".pluralize(jobs.count)} running for more than 12 hours. Original Job IDs: #{jobs.pluck(:id)}"
       MonitoringService.requeue_long_running_jobs(jobs)
@@ -46,24 +59,39 @@ module MonitoringService
     locked = Delayed::Job.where("locked_by LIKE 'ip-%'").where('locked_at < ?', DEAD_WORKER_GRACE.ago).to_a
     missing_ips = locked.map { |job| worker_ip(job.locked_by) }.compact.uniq - live_ips
     # Right after a database failover, live hosts may not have reconnected yet, so a host only
-    # counts as dead when it was also missing on the previous run.
-    dead_ips = missing_ips & setting(DEAD_WORKER_SUSPECTS_SETTING).to_s.split(',')
-    Setting.set(DEAD_WORKER_SUSPECTS_SETTING, missing_ips.join(','))
+    # counts as dead once it has been missing for DEAD_WORKER_GRACE, however often this runs.
+    now = Time.now.to_i
+    previously_missing = missing_since_from_last_run(now)
+    missing_since = missing_ips.map { |ip| [ip, previously_missing.fetch(ip, now)] }.to_h
+    Setting.set(DEAD_WORKER_SUSPECTS_SETTING, { 'checked_at' => now, 'missing_since' => missing_since }.to_json)
+    dead_ips = missing_since.select { |_ip, since| now - since >= DEAD_WORKER_GRACE }.keys
 
     dead = locked.select { |job| dead_ips.include?(worker_ip(job.locked_by)) }
     outcomes = dead.map { |job| release_job_from_dead_worker(job) }
-    Rails.logger.info "[JOB QUEUE] Dead-worker check: #{missing_ips.size} worker #{"host".pluralize(missing_ips.size)} without a database connection, #{dead_ips.size} also missing last run. " \
-                      "Rerunning #{outcomes.count(:rerun)} #{"job".pluralize(outcomes.count(:rerun))}, failed #{outcomes.count(:failed)}. " \
+    Rails.logger.info "[JOB QUEUE] Dead-worker check: #{missing_ips.size} worker #{"host".pluralize(missing_ips.size)} without a database connection, #{dead_ips.size} missing for #{DEAD_WORKER_GRACE.inspect}. " \
+                      "Rerunning #{outcomes.count(:rerun)} #{"job".pluralize(outcomes.count(:rerun))}, failed #{outcomes.count(:failed)}, errors #{outcomes.count(:error)}. " \
                       "Job IDs: #{dead.map(&:id)}"
   end
 
-  # Returns :rerun, :failed, or nil when another process changed the lock first.
+  # Returns :rerun, :failed, :error, or nil when another process changed the lock first.
   def self.release_job_from_dead_worker(job)
-    claimed = Delayed::Job.where(id: job.id, locked_by: job.locked_by)
+    dead_lock = job.locked_by
+    claimed = Delayed::Job.where(id: job.id, locked_by: dead_lock)
                           .update_all(locked_by: DEAD_WORKER_SWEEP_LOCK)
     return if claimed.zero?
 
-    job.last_error = "Worker host #{worker_ip(job.locked_by)} went away while running this job"
+    begin
+      rerun_or_fail_job_from_dead_worker(job, dead_lock)
+    rescue StandardError => e
+      # Hand the job back to the dead lock, so the next run tries again instead of the 12h sweep.
+      Delayed::Job.where(id: job.id, locked_by: DEAD_WORKER_SWEEP_LOCK).update_all(locked_by: dead_lock)
+      Rails.logger.error "[JOB QUEUE] Couldn't release job #{job.id} from a dead worker: #{e.class}: #{e.message}"
+      :error
+    end
+  end
+
+  def self.rerun_or_fail_job_from_dead_worker(job, dead_lock)
+    job.last_error = "Worker host #{worker_ip(dead_lock)} went away while running this job"
     if job.attempts + 1 >= [job.max_attempts || Delayed::Settings.max_attempts, DEAD_WORKER_MAX_ATTEMPTS].max
       # Counts the last attempt the way inst-jobs does: the job's on_failure and
       # on_permanent_failure hooks run, and it moves to failed_jobs.
@@ -90,10 +118,20 @@ module MonitoringService
     unless own_ip.present? && own_ip == connection.select_value("SELECT host(inet_client_addr())")
       return "the database doesn't see this host's own IP, so locks can't be matched to connected hosts"
     end
-    # Without it, other roles' sessions show a NULL client_addr.
-    unless connection.select_value("SELECT pg_has_role('pg_read_all_stats', 'MEMBER')::text") == 'true'
+    # Without it, other roles' sessions show a NULL client_addr. USAGE, because MEMBER is also
+    # true for a role that doesn't inherit its privileges.
+    unless connection.select_value("SELECT pg_has_role('pg_read_all_stats', 'USAGE')::text") == 'true'
       "this database role can't see other roles' client addresses (it needs pg_read_all_stats)"
     end
+  end
+
+  def self.missing_since_from_last_run(now)
+    state = JSON.parse(setting(DEAD_WORKER_SUSPECTS_SETTING) || '{}')
+    return {} unless state.is_a?(Hash) && now - state['checked_at'].to_i <= DEAD_WORKER_SUSPECTS_MAX_AGE
+
+    state['missing_since'] || {}
+  rescue JSON::ParserError
+    {}
   end
 
   # Setting.get caches per process until restart.

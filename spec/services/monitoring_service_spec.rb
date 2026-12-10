@@ -25,26 +25,48 @@ describe MonitoringService do
       allow(described_class).to receive(:release_job_from_dead_worker).and_return(:rerun)
     end
 
-    def sweep_twice
-      2.times { described_class.reschedule_jobs_from_dead_workers }
+    after { Timecop.return }
+
+    def sweep
+      described_class.reschedule_jobs_from_dead_workers
     end
 
-    it 'releases a job whose worker host has had no database connection for two runs' do
+    def sweep_across_grace
+      sweep
+      Timecop.travel(6.minutes.from_now)
+      sweep
+    end
+
+    it 'releases a job once its worker host has had no database connection for five minutes' do
       job = locked_job(dead_ip)
 
-      described_class.reschedule_jobs_from_dead_workers
+      sweep
+      Timecop.travel(1.minute.from_now)
+      sweep
       expect(described_class).not_to have_received(:release_job_from_dead_worker)
 
-      described_class.reschedule_jobs_from_dead_workers
+      Timecop.travel(5.minutes.from_now)
+      sweep
       expect(described_class).to have_received(:release_job_from_dead_worker).with(job).once
     end
 
-    it 'leaves a host alone that reconnects before the second run' do
+    it 'leaves a host alone that reconnects within five minutes' do
       locked_job(dead_ip)
-      described_class.reschedule_jobs_from_dead_workers
+      sweep
       allow(connection).to receive(:select_values).with(/pg_stat_activity/).and_return([own_ip, live_ip, dead_ip])
+      Timecop.travel(6.minutes.from_now)
 
-      described_class.reschedule_jobs_from_dead_workers
+      sweep
+
+      expect(described_class).not_to have_received(:release_job_from_dead_worker)
+    end
+
+    it 'ignores what an earlier run saw if it was too long ago' do
+      locked_job(dead_ip)
+      sweep
+      Timecop.travel(1.hour.from_now)
+
+      sweep
 
       expect(described_class).not_to have_received(:release_job_from_dead_worker)
     end
@@ -53,7 +75,7 @@ describe MonitoringService do
       Setting.where(name: 'reschedule_jobs_from_dead_workers').delete_all
       locked_job(dead_ip)
 
-      sweep_twice
+      sweep_across_grace
 
       expect(described_class).not_to have_received(:release_job_from_dead_worker)
     end
@@ -61,15 +83,16 @@ describe MonitoringService do
     it 'leaves jobs locked by a worker host that is still connected' do
       locked_job(live_ip)
 
-      sweep_twice
+      sweep_across_grace
 
       expect(described_class).not_to have_received(:release_job_from_dead_worker)
     end
 
     it 'leaves jobs locked within the last five minutes' do
-      locked_job(dead_ip, locked_at: 1.minute.ago)
+      locked_job(dead_ip, locked_at: Time.now)
+      Timecop.travel(1.minute.from_now)
 
-      sweep_twice
+      sweep
 
       expect(described_class).not_to have_received(:release_job_from_dead_worker)
     end
@@ -78,9 +101,19 @@ describe MonitoringService do
       job = locked_job(dead_ip)
       job.update_columns(locked_by: "prefetch:#{job.locked_by}")
 
-      sweep_twice
+      sweep_across_grace
 
       expect(described_class).not_to have_received(:release_job_from_dead_worker)
+    end
+
+    it 'keeps going and logs the count when a job fails to release' do
+      locked_job(dead_ip)
+      allow(described_class).to receive(:release_job_from_dead_worker).and_return(:error)
+      allow(Rails.logger).to receive(:info)
+
+      sweep_across_grace
+
+      expect(Rails.logger).to have_received(:info).with(/errors 1/)
     end
 
     context 'when connections go through a proxy' do
@@ -90,7 +123,7 @@ describe MonitoringService do
         locked_job(dead_ip)
         allow(Rails.logger).to receive(:warn)
 
-        sweep_twice
+        sweep_across_grace
 
         expect(described_class).not_to have_received(:release_job_from_dead_worker)
         expect(Rails.logger).to have_received(:warn).with(/Dead-worker check skipped/).twice
@@ -104,11 +137,40 @@ describe MonitoringService do
         locked_job(dead_ip)
         allow(Rails.logger).to receive(:warn)
 
-        sweep_twice
+        sweep_across_grace
 
         expect(described_class).not_to have_received(:release_job_from_dead_worker)
         expect(Rails.logger).to have_received(:warn).with(/needs pg_read_all_stats/).twice
       end
+    end
+  end
+
+  describe '.alert_long_running_jobs' do
+    it 'also runs the dead-worker check, so a stuck check still runs hourly' do
+      allow(described_class).to receive(:reschedule_jobs_from_dead_workers)
+
+      described_class.alert_long_running_jobs
+
+      expect(described_class).to have_received(:reschedule_jobs_from_dead_workers)
+    end
+
+    it 'still requeues long-running jobs when the dead-worker check raises' do
+      allow(described_class).to receive(:reschedule_jobs_from_dead_workers).and_raise('boom')
+      job = locked_job('10.0.0.3', locked_at: 13.hours.ago)
+
+      described_class.alert_long_running_jobs
+
+      expect(job.reload.locked_by).to be_nil
+    end
+
+    it 'leaves held jobs alone' do
+      allow(described_class).to receive(:reschedule_jobs_from_dead_workers)
+      job = locked_job('10.0.0.3', locked_at: 13.hours.ago)
+      job.update_columns(locked_by: 'on hold')
+
+      described_class.alert_long_running_jobs
+
+      expect(job.reload.locked_by).to eq 'on hold'
     end
   end
 
