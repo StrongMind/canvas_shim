@@ -34,8 +34,14 @@ module MonitoringService
 
     Rails.logger.warn "[JOB QUEUE] Rescheduling #{dead.size} delayed #{"job".pluralize(dead.size)} locked by workers with no database connection. Job IDs: #{dead.map(&:id)}"
     dead.each do |job|
-      Delayed::Job.where(id: job.id, locked_by: job.locked_by)
-                  .update_all('locked_by = NULL, locked_at = NULL, attempts = attempts + 1')
+      # A job that kills its worker every run would otherwise be retried forever.
+      max_attempts = job[:max_attempts]
+      if max_attempts && job.attempts + 1 >= max_attempts
+        Delayed::Job.find_by(id: job.id, locked_by: job.locked_by)&.fail!
+      else
+        Delayed::Job.where(id: job.id, locked_by: job.locked_by)
+                    .update_all('locked_by = NULL, locked_at = NULL, attempts = attempts + 1')
+      end
     end
   end
 

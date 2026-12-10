@@ -27,6 +27,16 @@ describe MonitoringService do
       expect(job.reload).to have_attributes(locked_by: nil, locked_at: nil, attempts: 1)
     end
 
+    it 'fails a job instead of retrying it when this was its last allowed attempt' do
+      job = locked_job(dead_ip)
+      job.update_columns(attempts: 4, max_attempts: 5)
+
+      described_class.reschedule_jobs_from_dead_workers
+
+      expect(job.reload.failed_at).to be_present
+      expect(job.attempts).to eq 4
+    end
+
     it 'leaves jobs locked by a worker host that is still connected' do
       job = locked_job(live_ip)
 
