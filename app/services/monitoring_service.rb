@@ -6,8 +6,9 @@ module MonitoringService
   # Off until set to 'true'. Read from the database on every run, so it takes effect without a restart.
   DEAD_WORKER_SWEEP_SETTING = 'reschedule_jobs_from_dead_workers'.freeze
   DEAD_WORKER_SUSPECTS_SETTING = 'dead_worker_suspect_ips'.freeze
-  # Canvas jobs default to one attempt, and a job whose worker died never got to finish it, so it
-  # runs again. This many runs that all lose their worker means the job is what kills the worker.
+  # A job whose worker died never got to finish its attempt, so it runs again even if it allows
+  # only one (progress, migration and periodic jobs do). This many runs that all lose their
+  # worker means the job is what kills the worker.
   DEAD_WORKER_MAX_ATTEMPTS = 3
   DEAD_WORKER_SWEEP_LOCK = 'dead-worker-sweep'.freeze
 
