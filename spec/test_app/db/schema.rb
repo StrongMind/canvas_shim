@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 20241114205608) do
+ActiveRecord::Schema.define(version: 20261210000000) do
 
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
@@ -257,6 +257,11 @@ ActiveRecord::Schema.define(version: 20241114205608) do
     t.string  "workflow_state"
     t.integer "enrollment_id"
     t.integer "current_score"
+  end
+
+  create_table "settings", force: :cascade do |t|
+    t.string "name"
+    t.text   "value"
   end
 
   create_table "students", force: :cascade do |t|
