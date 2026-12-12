@@ -64,7 +64,7 @@ module MonitoringService
     previously_missing = missing_since_from_last_run(now)
     missing_since = missing_ips.map { |ip| [ip, previously_missing.fetch(ip, now)] }.to_h
     Setting.set(DEAD_WORKER_SUSPECTS_SETTING, { 'checked_at' => now, 'missing_since' => missing_since }.to_json)
-    dead_ips = missing_since.select { |_ip, since| now - since >= DEAD_WORKER_GRACE }.keys
+    dead_ips = missing_since.select { |_ip, since| now - since >= DEAD_WORKER_GRACE.to_i }.keys
 
     dead = locked.select { |job| dead_ips.include?(worker_ip(job.locked_by)) }
     outcomes = dead.map { |job| release_job_from_dead_worker(job) }
@@ -127,7 +127,7 @@ module MonitoringService
 
   def self.missing_since_from_last_run(now)
     state = JSON.parse(setting(DEAD_WORKER_SUSPECTS_SETTING) || '{}')
-    return {} unless state.is_a?(Hash) && now - state['checked_at'].to_i <= DEAD_WORKER_SUSPECTS_MAX_AGE
+    return {} unless state.is_a?(Hash) && now - state['checked_at'].to_i <= DEAD_WORKER_SUSPECTS_MAX_AGE.to_i
 
     state['missing_since'] || {}
   rescue JSON::ParserError
