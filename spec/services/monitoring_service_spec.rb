@@ -23,6 +23,8 @@ describe MonitoringService do
       allow(connection).to receive(:select_values).and_call_original
       allow(connection).to receive(:select_values).with(/pg_stat_activity/).and_return([own_ip, live_ip])
       allow(described_class).to receive(:release_job_from_dead_worker).and_return(:rerun)
+      # Canvas raises on implicit Duration coercion (config/initializers/active_support.rb).
+      allow_any_instance_of(ActiveSupport::Duration).to receive(:coerce).and_raise(TypeError, 'implicit Duration coercion')
     end
 
     after { Timecop.return }
