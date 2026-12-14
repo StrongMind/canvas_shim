@@ -20,10 +20,7 @@ module AlertsService
 
       Aws.config.update(
         region: ENV['AWS_REGION'],
-        credentials: Aws::Credentials.new(
-          ENV['S3_ACCESS_KEY_ID'],
-          ENV['S3_ACCESS_KEY']
-        )
+        **AwsCredentials.options
       )
 
       client = Aws::SecretsManager::Client.new(region: region_name)

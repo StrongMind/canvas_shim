@@ -17,10 +17,7 @@ module PipelineService
 
         Aws.config.update(
           region: REGION,
-          credentials: Aws::Credentials.new(
-            ENV['S3_ACCESS_KEY_ID'],
-            ENV['S3_ACCESS_KEY']
-          )
+          **AwsCredentials.options
         )
 
         @url = SettingsService.get_settings(object: 'school', id: 1)['pipeline_sqs_url']

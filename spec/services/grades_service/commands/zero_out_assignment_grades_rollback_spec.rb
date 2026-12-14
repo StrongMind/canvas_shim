@@ -20,3 +20,27 @@ describe GradesService::Commands::ZeroOutAssignmentGradesRollback do
     end
   end
 end
+
+describe GradesService::Commands::ZeroOutAssignmentGradesRollback, '#load_audit' do
+  include_context 'aws_credentials_env'
+
+  subject { described_class.new }
+
+  let(:s3) { double('s3', get_object: nil) }
+
+  before do
+    allow(File).to receive(:open).with('/tmp/zero_grader_rollback.csv', 'w').and_yield(double('file'))
+  end
+
+  it 'uses explicit credentials when the access keys are set' do
+    with_aws_keys
+    expect(Aws::S3::Client).to receive(:new).with(credentials: explicit_credentials).and_return(s3)
+    subject.send(:load_audit, log_file: 'audit.csv')
+  end
+
+  it 'passes no credentials when the access keys are unset' do
+    without_aws_keys
+    expect(Aws::S3::Client).to receive(:new).with({}).and_return(s3)
+    subject.send(:load_audit, log_file: 'audit.csv')
+  end
+end

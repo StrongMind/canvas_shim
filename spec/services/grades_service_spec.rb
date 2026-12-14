@@ -33,4 +33,24 @@ describe GradesService do
       described_class.zero_out_grades!
     end
   end
+
+  describe '.save_audit' do
+    include_context 'aws_credentials_env'
+
+    let(:s3_object) { double('s3_object', upload_file: nil) }
+    let(:s3) { double('s3', bucket: double('bucket', object: s3_object)) }
+
+    it 'uses explicit credentials when the access keys are set' do
+      with_aws_keys
+      expect(Aws::S3::Resource).to receive(:new)
+        .with(region: ENV['AWS_REGION'], credentials: explicit_credentials).and_return(s3)
+      described_class.save_audit(log_file: 'audit.csv')
+    end
+
+    it 'passes no credentials when the access keys are unset' do
+      without_aws_keys
+      expect(Aws::S3::Resource).to receive(:new).with(region: ENV['AWS_REGION']).and_return(s3)
+      described_class.save_audit(log_file: 'audit.csv')
+    end
+  end
 end
