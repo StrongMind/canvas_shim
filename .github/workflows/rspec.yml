@@ -54,7 +54,7 @@ jobs:
       - name: Setup Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: 2.5.0
+          ruby-version: '2.5'
           bundler-cache: false
       - name: Setup DB, Run tests
         env:
