@@ -1,6 +1,31 @@
 describe PipelineService::V2::Client do
   include_context 'stubbed_network'
 
+  describe 'AWS credentials' do
+    include_context 'aws_credentials_env'
+
+    before do
+      Singleton.__init__(PipelineService::V2::Client)
+      allow(SettingsService).to receive(:get_settings).and_return('pipeline_sqs_url' => 'sqs_url')
+      allow(Aws::SQS::Client).to receive(:new).and_return(double('sqs_instance'))
+    end
+
+    after { Singleton.__init__(PipelineService::V2::Client) }
+
+    it 'configures explicit credentials when the access keys are set' do
+      with_aws_keys
+      expect(Aws.config).to receive(:update)
+        .with(region: PipelineService::V2::Client::REGION, credentials: explicit_credentials)
+      PipelineService::V2::Client.instance
+    end
+
+    it 'configures no credentials when the access keys are unset' do
+      without_aws_keys
+      expect(Aws.config).to receive(:update).with(region: PipelineService::V2::Client::REGION)
+      PipelineService::V2::Client.instance
+    end
+  end
+
   describe '#publish' do
     let(:sqs_instance) { double('sqs_instance', send_message: nil) }
 

@@ -4,16 +4,10 @@ module SettingsService
 
     def initialize
       raise "missing settings table prefix!" if SettingsService.settings_table_prefix.nil?
-      @secret_key = ENV['S3_ACCESS_KEY']
-      @id_key = ENV['S3_ACCESS_KEY_ID']
       Aws.config.update(
         region: ENV['AWS_REGION'],
-        credentials: creds
+        **AwsCredentials.options
       )
-    end
-
-    def creds
-      Aws::Credentials.new(@id_key, @secret_key)
     end
 
     class << self

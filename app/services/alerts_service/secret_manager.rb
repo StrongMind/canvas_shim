@@ -20,13 +20,10 @@ module AlertsService
 
       Aws.config.update(
         region: ENV['AWS_REGION'],
-        credentials: Aws::Credentials.new(
-          ENV['S3_ACCESS_KEY_ID'],
-          ENV['S3_ACCESS_KEY']
-        )
+        **AwsCredentials.options
       )
 
-      client = Aws::SecretsManager::Client.new(region: region_name)
+      client = (@client ||= Aws::SecretsManager::Client.new(region: region_name))
 
       # In this sample we only handle the specific exceptions for the 'GetSecretValue' API.
       # See https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html

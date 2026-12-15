@@ -21,7 +21,7 @@ module GradesService
 
   def self.save_audit(options)
     return if options[:dry_run]
-    s3 = Aws::S3::Resource.new(region: ENV['AWS_REGION'], access_key_id: ENV['S3_ACCESS_KEY_ID'], secret_access_key: ENV['S3_ACCESS_KEY'])
+    s3 = Aws::S3::Resource.new(region: ENV['AWS_REGION'], **AwsCredentials.options)
     obj = s3.bucket(ENV['S3_BUCKET_NAME']).object('zero_grader/' + options[:log_file])
     obj.upload_file('/tmp/' + options[:log_file])
   end
